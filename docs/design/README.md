@@ -6,6 +6,7 @@
 - [v1.3 阅读索引与决策清单](v1.3/README.md)
 - [产品与技术详细设计](v1.3/technical-design.md)
 - [界面与交互详细设计](v1.3/interaction-design.md)
+- [任务说明卡、按需装载与失败任务交接](task-context-handoff.md)
 - [super bot 交接与下一步](../handoff/super-bot.md)
 
 仍保留 Electron/Mac-only V1、长期 Bot、单一 Core、资源分发服务、私有资产、显式 Connection 和验收要求。新路线采用 Podman CLI/Machine、共享 OCI 镜像、每 Bot 容器及持久工作数据，不要求 Podman Desktop，不再要求用户提供外部 ARM64 制备机。

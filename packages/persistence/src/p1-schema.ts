@@ -1,5 +1,8 @@
 export const P1_APPLICATION_SCHEMA=`
 CREATE TABLE IF NOT EXISTS p1_bot_configuration(bot_id TEXT PRIMARY KEY REFERENCES bot(id),operation_id TEXT UNIQUE NOT NULL,connection_id TEXT);
+CREATE TABLE IF NOT EXISTS p1_task_context(task_id TEXT NOT NULL REFERENCES task(id),task_revision INTEGER NOT NULL,context TEXT NOT NULL,source_card TEXT,PRIMARY KEY(task_id,task_revision));
+CREATE TABLE IF NOT EXISTS p1_run_handoff(run_id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES task(id),manifest_id TEXT NOT NULL,card TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS p1_handoff_evidence(evidence_id TEXT PRIMARY KEY REFERENCES evaluation(id),run_id TEXT NOT NULL REFERENCES run(id));
 CREATE TABLE IF NOT EXISTS p1_run_input(run_id TEXT PRIMARY KEY,candidate_digest TEXT NOT NULL,snapshot_ref TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS p1_run_request(run_id TEXT PRIMARY KEY,request TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS p1_runner_cursor(channel_id TEXT PRIMARY KEY,cursor INTEGER NOT NULL);

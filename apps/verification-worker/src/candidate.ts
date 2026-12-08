@@ -5,6 +5,7 @@ import { canonicalJson } from '../../../packages/persistence/src/unit-of-work.js
 export const hash = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
 export interface ManifestEntry { path: string; kind: 'file' | 'directory'; digest: string; size: number }
 export interface SnapshotTransfer {candidateDigest:string;files:ManifestEntry[];contents:{path:string;data:string}[]}
+export const MAX_CANDIDATE_TRANSFER_BYTES = 160_000;
 export interface CandidateSnapshot { ref: string; digest: string; path: string; files: ManifestEntry[] }
 function safePath(path: string): void {
  let part = resolve(path);
@@ -81,6 +82,23 @@ export class CandidateStore {
    if (manifest !== canonicalJson(files) || hash(manifest) !== digest) throw new Error('SNAPSHOT_TAMPERED');
    return { ref, digest, path, files };
   } catch { throw new Error('SNAPSHOT_TAMPERED'); }
+ }
+ /** Export only the immutable version named by a trusted handoff. */
+ exportTransfer(ref: string, digest: string): SnapshotTransfer {
+  const snapshot = this.resolve(ref, digest);
+  const contents: SnapshotTransfer['contents'] = [];
+  let bytes = 0;
+  for (const file of snapshot.files) {
+   if (file.kind !== 'file') continue;
+   bytes += file.size;
+   if (bytes > MAX_CANDIDATE_TRANSFER_BYTES) throw new Error('CANDIDATE_TRANSFER_LIMIT');
+   const data = stableFile(join(snapshot.path, 'files', file.path));
+   if (data.length !== file.size || hash(data) !== file.digest) throw new Error('SNAPSHOT_TAMPERED');
+   contents.push({ path: file.path, data: data.toString('base64') });
+  }
+  const result = { candidateDigest: digest, files: snapshot.files, contents };
+  if (Buffer.byteLength(JSON.stringify(result)) > MAX_CANDIDATE_TRANSFER_BYTES) throw new Error('CANDIDATE_TRANSFER_LIMIT');
+  return result;
  }
  resolveFile(ref: string, contentDigest: string): CandidateSnapshot {
   if (!/^snapshot-[a-f0-9-]{36}$/.test(ref)) throw new Error('INVALID_SNAPSHOT_REF');
