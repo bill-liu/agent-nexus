@@ -20,7 +20,20 @@ it('scripted installed assembly dispatches through guest durable Runner and retu
  }}));
  try{
   await app.command({type:'bot.create',commandId:'create',scope:{botId:'bot'},expectedVersion:0,name:'Scripted assembly'},'local-user');app.registry.create({id:'connection',name:'Scripted native peer',provider:'openai',runtimeProfiles:['codex-0.159.2'],authMethod:'runtime_managed_login',billingSource:'unknown',billingEvidence:'unknown',route:'direct',endpoint:'https://example.invalid',allowedModels:['synthetic'],dataPolicy:'cloud_allowed',allowedNodes:['node'],fallbackPolicy:'deny',status:'ready',revision:1});app.grants.grant({id:'grant',connectionId:'connection',userId:'local-user',projectId:'project',botId:'bot',nodeId:'node',generation:1,action:'model.request',approvedBy:'local-user',expiresAt:Date.now()+60000,maxBudget:0});await app.command({type:'connection.select',commandId:'select',scope:{botId:'bot'},expectedVersion:1,connectionId:'connection'},'local-user');const initial=app.environment('bot');app.core.database.prepare('UPDATE bot_provision SET record=? WHERE operation_id=?').run(JSON.stringify({...initial,errorCode:undefined,stage:'ready',generation:1,evidenceKind:'live',liveReady:true,readinessObservedAt:Date.now(),readiness:{environment:true,runner:true,runtime:true,auth:true}}),initial.operationId);
-  await app.command({type:'work.submit',commandId:'work',scope:{botId:'bot'},expectedVersion:2,taskId:'task',text:'Scripted protocol only'},'local-user');expect(app.snapshot().schedulerError).toBeNull();await expect.poll(()=>protocol.frames.filter(f=>f.method==='turn/start').length).toBe(1);
+  const scope = {projectId:'project',botId:'bot'};
+  for (const [id, title, content] of [
+   ['tz', '时区格式约定', 'Store timestamps with an explicit offset.'],
+   ['unrelated', '年会餐饮', 'UNRELATED_BODY_MUST_NOT_REACH_RUNTIME'],
+  ]) {
+   app.assets.import({id,title,content,kind:'knowledge',source:'test',policy:{mode:'restricted',locations:['openai']}});
+   app.bindings.bind(id, scope);
+  }
+  await app.command({type:'work.submit',commandId:'work',scope:{botId:'bot'},expectedVersion:2,taskId:'task',text:'给导出功能补上时区',context:{acceptance:['保存时间偏移量']}},'local-user');expect(app.snapshot().schedulerError).toBeNull();await expect.poll(()=>protocol.frames.filter(f=>f.method==='turn/start').length).toBe(1);
+  const input = protocol.frames.find(frame => frame.method === 'turn/start')!.params.input;
+  expect(input[0].text).toContain('保存时间偏移量');
+  expect(input[0].text).toContain('时区格式约定');
+  expect(input.map((item: {text:string}) => item.text).join(' ')).toContain('Store timestamps with an explicit offset.');
+  expect(JSON.stringify(input)).not.toContain('UNRELATED_BODY_MUST_NOT_REACH_RUNTIME');
   expect(db.prepare("SELECT count(*) AS n FROM runner_bundles").get()?.n).toBe(1);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='bot'").get()).toBeUndefined();
   protocol.request(commandRequest());await expect.poll(()=>app.snapshot().approvals.length).toBe(1);const approval=app.snapshot().approvals[0];const command={type:'approval.decide',commandId:'window-one',scope:{botId:'bot'},expectedVersion:2,approvalId:approval.id,expectedRequestHash:approval.requestHash,decision:'APPROVED'};
   await app.command(command,'local-user');await expect.poll(()=>protocol.effects).toBe(1);await expect(app.command({...command,commandId:'window-two'},'local-user')).rejects.toThrow('DECISION_CONFLICT');expect(protocol.effects).toBe(1);

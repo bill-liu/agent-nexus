@@ -1,6 +1,6 @@
 export type PodmanPreparationView={backend:'podman';phase:'blocked'|'ready-to-prepare'|'preparing'|'cancelling'|'cancelled'|'complete'|'unknown';authorization:'missing'|'authorized'|'expired'|'changed';planDigest:string|null;engine:{connection:string;machine:string}|null;runnerImage:{state:'NOT_BUILT'|'DECLARED_NOT_VERIFIED';reference:string|null;version:string|null;digest:string|null;sourceRevision:string|null;missing:string[]};budgets:{downloadBytes:number|null;machineDiskBytes:number|null;machineMemoryBytes:number|null;containerMemoryBytes:number|null;containerCPUs:number|null};sources:{name:string;version:string;url:string}[];steps:{id:string;label:string;implemented:boolean;authorization:'required'|'granted'}[];blockers:string[];canCancel:boolean;operationCommandId?:string;errorCode?:string};
 import type {Input} from './commands.js';
-export type BotView={id:string;name:string;owner:string;version:number;acceptingTasks:boolean;dispatchPaused:boolean;sandboxId:string;generation:number};
+export type BotView={projectId?:string;id:string;name:string;owner:string;version:number;acceptingTasks:boolean;dispatchPaused:boolean;sandboxId:string;generation:number};
 export type TaskView={id:string;botId:string;text:string;revision:number;status:string};
 export type RunView={id:string;botId:string;taskId:string;state:string;slotHeld:boolean;version:number;fencingToken:number};
 export type EnvironmentView={botId:string;operationId:string;sandboxId:string;generation:number;stage:string;readiness:{environment:boolean;runner:boolean;runtime:boolean;auth:boolean};liveReady:boolean;evidenceKind:string;connectionId:string|null;errorCode?:string;canInitialize?:boolean;preparation?:PodmanPreparationView;initialization?:{commandId:string;expectedVersion:number;completedAt?:number;cleanup?:{native:boolean;vm:boolean}}};
@@ -17,7 +17,15 @@ export function parseEnvironmentInput(value:unknown):EnvironmentInput {
  return {...v} as EnvironmentInput;
 }
 export type MaterialView={botId:string;assetId:string;version:number;kind:string;title:string;digest:string;policy:import('../../assets/src/registry.js').DataPolicy};
-export type Snapshot={mode?:'p0-demo'|'p1-preparation';materials?:MaterialView[];authFlows?:import('../../connections/src/auth-flow.js').AuthFlowMetadata[];environments?:EnvironmentView[];connections?:ConnectionView[];approvals?:ApprovalView[];contexts?:import('../../assets/src/context-assembler.js').ContextManifest[];evidence?:{taskId:string;current:import('./evidence.js').VerificationInput|null;evidence:import('./evidence.js').EvidenceRecord[]}[];secretStorage?:{storage:'macos_safe_storage';available:boolean};cursor:number;epoch:number;bots:BotView[];tasks:TaskView[];runs:RunView[];messages:unknown[];available:boolean;sqliteVersion:string;observedAt:string;windowId:number;view:'workspace'|'settings';quitPending:boolean;selectedBotId?:string;schedulerError?:string|null};
+export interface TaskHandoffView {
+ taskId:string;taskRevision:number;botId:string;projectId:string;runId:string|null;
+ goal:string;requirements:string[];acceptance:string[];
+ candidate:{version:string|null;ref:string|null;digest:string|null};
+ evidence:{id:string;taskId:string;status:string;failedAssertions:string[]}[];
+ nextWork:string;materials:{assetId:string;version:number;reason:string;title?:string;matchedPhrase?:string}[];
+ runCandidateVersion?:string|null;sourceTaskId:string|null;sourceEvidenceId:string|null;eligibleSource:boolean;eligibleEvidenceId:string|null;
+}
+export type Snapshot={handoffs?:TaskHandoffView[];mode?:'p0-demo'|'p1-preparation';materials?:MaterialView[];authFlows?:import('../../connections/src/auth-flow.js').AuthFlowMetadata[];environments?:EnvironmentView[];connections?:ConnectionView[];approvals?:ApprovalView[];contexts?:import('../../assets/src/context-assembler.js').ContextManifest[];evidence?:{taskId:string;current:import('./evidence.js').VerificationInput|null;evidence:import('./evidence.js').EvidenceRecord[]}[];secretStorage?:{storage:'macos_safe_storage';available:boolean};cursor:number;epoch:number;bots:BotView[];tasks:TaskView[];runs:RunView[];messages:unknown[];available:boolean;sqliteVersion:string;observedAt:string;windowId:number;view:'workspace'|'settings';quitPending:boolean;selectedBotId?:string;schedulerError?:string|null};
 export type DesktopEvent={type:'changed'|'unavailable'|'compose'|'navigate';botId?:string};
 export type AssetSelection={name:string;text:string;bytes:number;source:'system-dialog';policy:'local-only'};
 export interface DesktopBridge {

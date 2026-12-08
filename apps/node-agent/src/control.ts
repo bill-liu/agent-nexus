@@ -1,9 +1,9 @@
-import {CandidateStore,type SnapshotTransfer} from '../../verification-worker/src/candidate';
+import {CandidateStore,MAX_CANDIDATE_TRANSFER_BYTES,type SnapshotTransfer} from '../../verification-worker/src/candidate';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, statfsSync, lstatSync, readlinkSync, createReadStream, readdirSync, statSync } from 'node:fs';
+import { readFileSync, statfsSync, lstatSync, readlinkSync, createReadStream, readdirSync, statSync, mkdtempSync, renameSync, rmSync, chmodSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isIP } from 'node:net';
 import type { ExecutionBinding, TrustedNodeVerifier, TrustedStopObservation } from '../../../packages/execution/src/contracts';
 import { canonicalManifest } from '../../../packages/catalog-client/src/manifest';
@@ -231,10 +231,53 @@ export class NodeController implements TrustedNodeVerifier {
   const noWriters=async()=>{for(const prior of this.records.values()){const stop=await this.observeStop(prior.binding,prior.evidenceRef);if(!stop?.processTree.complete||stop.processTree.writableProcesses!==0)throw Error('ACTIVE_WRITER');}};
   await noWriters();this.check(binding,'verify-candidate');
   const project=privatePath(this.authority.privateRoot,policy.project);const store=new CandidateStore(join(this.authority.stateDirectory,'candidates'));const snapshot=store.capture(project);
-  await noWriters();this.check(binding,'verify-candidate');store.resolve(snapshot.ref,snapshot.digest);
-  const contents=snapshot.files.filter(f=>f.kind==='file').map(f=>({path:f.path,data:readFileSync(join(snapshot.path,'files',f.path)).toString('base64')}));
-  const result={binding:structuredClone(binding),candidateDigest:snapshot.digest,files:snapshot.files,contents};if(Buffer.byteLength(JSON.stringify(result))>160000)throw Error('CANDIDATE_TRANSFER_LIMIT');return result;
+  await noWriters();this.check(binding,'verify-candidate');
+  const result={binding:structuredClone(binding),...store.exportTransfer(snapshot.ref,snapshot.digest)};
+  if(Buffer.byteLength(JSON.stringify(result))>MAX_CANDIDATE_TRANSFER_BYTES)throw Error('CANDIDATE_TRANSFER_LIMIT');
+  return result;
   }finally{this.launching=false;}
+ }
+ /** Initialize the receiver's fixed, empty project atomically before a writable runtime starts. */
+ async seedCandidate(binding: ExecutionBinding, policy: SandboxPolicy, candidate: SnapshotTransfer): Promise<string> {
+  this.check(binding);
+  this.check(binding, 'verify-candidate');
+  if (this.launching || !this.authority.stateDirectory || policy.discussion) throw new Error('HANDOFF_WORKSPACE_UNAVAILABLE');
+  if (!candidate || Buffer.byteLength(JSON.stringify(candidate)) > MAX_CANDIDATE_TRANSFER_BYTES) {
+   throw new Error('CANDIDATE_TRANSFER_LIMIT');
+  }
+  this.launching = true;
+  try {
+   for (const prior of this.records.values()) {
+    const stopped = await this.observeStop(prior.binding, prior.evidenceRef);
+    if (!stopped?.processTree.complete || stopped.processTree.writableProcesses !== 0) throw new Error('ACTIVE_WRITER');
+   }
+   this.check(binding);
+   this.check(binding, 'verify-candidate');
+   const project = privatePath(this.authority.privateRoot, policy.project);
+   if ([policy.home, policy.cache, policy.rootfs].some(other => overlaps(other, project))) throw new Error('NODE_PATH_OVERLAP');
+   const stat = lstatSync(project);
+   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || readdirSync(project).length) {
+    throw new Error('HANDOFF_WORKSPACE_NOT_EMPTY');
+   }
+   const store = new CandidateStore(join(this.authority.stateDirectory, 'candidates'));
+   const snapshot = store.captureTransferred(candidate);
+   const stage = mkdtempSync(join(dirname(project), '.an-handoff-'));
+   try {
+    const prepared = join(stage, 'project');
+    store.materialize(snapshot.ref, snapshot.digest, prepared);
+    chmodSync(prepared, stat.mode & 0o777);
+    const target = lstatSync(privatePath(this.authority.privateRoot, policy.project));
+    if (target.dev !== stat.dev || target.ino !== stat.ino) throw new Error('HANDOFF_WORKSPACE_CHANGED');
+    this.check(binding, 'verify-candidate');
+    // POSIX rejects replacement of a non-empty directory if another writer populated it.
+    renameSync(prepared, project);
+   } finally {
+    rmSync(stage, { force: true, recursive: true });
+   }
+   return snapshot.digest;
+  } finally {
+   this.launching = false;
+  }
  }
  /** Dedicated fixed verifier child. Its stdout is untrusted candidate data, never a PASS report. */
  async runVerificationProbe(binding:ExecutionBinding,policy:SandboxPolicy,inputJson:string):Promise<{stdout:string;exitCode:number;stopObservation:TrustedStopObservation}> {

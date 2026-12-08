@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { AssetRegistry, digest, policyLocations, assertPolicy, type AssetScope, type DataPolicy, type SkillScript } from './registry';
 import { AssetBindings } from './bindings';
 import { resolveRules, preserveUserInstructions, type HardPermissions, type RuleVersion } from './rules';
+import { selectTaskMaterials, type BoundMaterial, type TaskMaterials } from './task-materials';
+export type { TaskMaterials } from './task-materials';
 export type ProcessingStage = 'retrieval' | 'embedding' | 'summary' | 'tool' | 'inference';
-export interface ContextAsset { assetId: string; version: number; digest: string; bindingEpoch: number }
+export interface ContextAsset { assetId: string; version: number; digest: string; bindingEpoch: number; selectionReason?: string }
 export interface ScriptCapability extends SkillScript { executionLocation: 'sandbox' }
 export interface ContextManifest {
   manifestId: string; runId: string; turnId: string; scope: AssetScope; assets: ContextAsset[];
@@ -12,7 +14,7 @@ export interface ContextManifest {
   retrievalSources: { assetId: string; version: number; source: string; query: string }[];
   allowedProcessingLocations: string[]; contextBudget: { maxBytes: number; usedBytes: number }; effectivePermissions: HardPermissions;
 }
-export interface AssembleContext { runId: string; turnId: string; scope: AssetScope; projectPolicy: DataPolicy; permissions: HardPermissions; rules: RuleVersion[]; maxBytes: number; query?: string; userInstructions?: Record<string, string> }
+export interface AssembleContext { runId: string; turnId: string; scope: AssetScope; projectPolicy: DataPolicy; permissions: HardPermissions; rules: RuleVersion[]; maxBytes: number; query?: string; taskMaterials?: TaskMaterials; userInstructions?: Record<string, string> }
 export interface AssembledContext { manifest: ContextManifest; materials: { assetId: string; content: string }[]; instructions: Record<string, string> }
 export class ContextAssembler {
   constructor(readonly registry: AssetRegistry, readonly bindings: AssetBindings) {}
@@ -28,20 +30,30 @@ export class ContextAssembler {
     }
     const resolved = resolveRules(input.rules, input.permissions);
     let allowed = policyLocations(input.projectPolicy);
+    const maxBytes = Math.min(input.maxBytes, resolved.permissions.maxBytes);
+    const candidates: BoundMaterial[] = this.bindings.list(input.scope).map(binding => ({
+      binding, metadata: this.registry.version(binding.assetId, binding.version),
+    })).filter(({ binding, metadata }) => metadata.kind !== 'skill' || binding.enabled);
+    const selected = input.taskMaterials === undefined ? candidates :
+      selectTaskMaterials(candidates, input.taskMaterials, input.query, allowed, maxBytes);
     const assets: ContextAsset[] = []; const materials: AssembledContext['materials'] = []; const skillVersions: ContextManifest['skillVersions'] = [];
-    for (const binding of this.bindings.list(input.scope)) {
-      const metadata = this.registry.version(binding.assetId, binding.version);
-      if (metadata.kind === 'skill' && !binding.enabled) continue;
+    for (const { binding, metadata, selectionReason } of selected) {
       allowed = allowed.filter(location => policyLocations(metadata.policy).includes(location));
       const ref: ContextAsset = { assetId: binding.assetId, version: binding.version, digest: metadata.digest, bindingEpoch: binding.epoch };
+      if (selectionReason !== undefined) ref.selectionReason = selectionReason;
       assets.push(ref); materials.push({ assetId: binding.assetId, content: this.registry.read(binding.assetId, binding.version, input.scope) });
       if (metadata.kind === 'skill') skillVersions.push({ ...ref, grantEpoch: this.bindings.grantEpoch(binding.assetId, input.scope), scriptCapabilities: metadata.scripts.filter(script => binding.grants.includes('script') && resolved.permissions.tools.includes('script') && script.permissions.every(permission => binding.grants.includes(permission) && resolved.permissions.tools.includes(permission))).map(script => ({ ...script, executionLocation: 'sandbox' })) });
     }
     if (!allowed.length) throw new Error('DATA_POLICY_DENIED');
-    const maxBytes = Math.min(input.maxBytes, resolved.permissions.maxBytes);
     const usedBytes = materials.reduce((sum, material) => sum + Buffer.byteLength(material.content), 0);
     if (usedBytes > maxBytes) throw new Error('CONTEXT_BUDGET_EXCEEDED');
-    const retrievalSources = input.query ? this.registry.search(input.query, input.scope).filter(result => assets.some(x => x.assetId === result.assetId)).map(result => ({ assetId: result.assetId, version: result.version, source: result.source, query: input.query! })) : [];
+    let retrievalSources: ContextManifest['retrievalSources'] = [];
+    if (input.taskMaterials !== undefined) {
+      retrievalSources = selected.flatMap(({ metadata, matchedPhrase }) => matchedPhrase === undefined ? [] :
+        [{ assetId: metadata.assetId, version: metadata.version, source: metadata.source, query: matchedPhrase }]);
+    } else if (input.query) {
+      retrievalSources = this.registry.search(input.query, input.scope).filter(result => assets.some(x => x.assetId === result.assetId)).map(result => ({ assetId: result.assetId, version: result.version, source: result.source, query: input.query! }));
+    }
     const manifest: ContextManifest = { manifestId: randomUUID(), runId: input.runId, turnId: input.turnId, scope: structuredClone(input.scope), assets, ruleSet: input.rules.map(rule => ({ id: rule.id, version: rule.version, source: rule.source, digest: digest(JSON.stringify(rule)) })), skillVersions, retrievalSources, allowedProcessingLocations: allowed, contextBudget: { maxBytes, usedBytes }, effectivePermissions: resolved.permissions };
     const instructions = preserveUserInstructions(input.userInstructions ?? {}, JSON.stringify(resolved.preferences));
     this.registry.db.exec('SAVEPOINT assemble_context');

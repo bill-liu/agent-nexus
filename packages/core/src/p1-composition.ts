@@ -39,7 +39,7 @@ export interface P1InstalledConfiguration {
  };
  nativeAuth?:CodexNativeAuthOptions;nativeAuthRuntime?:NativeAuthFlowRuntime;authTarget?:(botId:string,connectionId:string)=>FlowTarget;releaseAuth?:(flowId:string)=>Promise<void>;projectForBot?:(botId:string)=>string;
  verification?:{
-  store:CandidateStore;oraclePath:string;contract(run:Run):VerifierOptions['contract'];
+  assertHandoffAccess?():void;store:CandidateStore;oraclePath:string;contract(run:Run):VerifierOptions['contract'];
   capture(run:Run,binding:ExecutionBinding,channel:NodeRunnerChannel):Promise<{ref:string;digest:string}>;
   executor(run:Run,binding:ExecutionBinding):TrustedVerifierExecutor;
   continuation?(run:Run):import('../../contracts/src/evidence.js').VerificationInput['continuation'];
@@ -55,15 +55,26 @@ export function createInstalledP1Capabilities(app:P1Application,options:P1Instal
  const workers=new Map<string,VerificationWorker>();
  const route=(runId:string)=>{const r=routes.get(runId);if(!r)throw Error('NODE_CHANNEL_REQUIRED');return r;};
  const run=(runId:string)=>{const r=app.core.snapshot().runs.find(r=>r.id===runId);if(!r)throw Error('RUN_NOT_FOUND');return r;};
+ const contextDigest=(r:Run,manifest:ReturnType<typeof app.context.get>)=>{
+  const handoff=app.handoffs.frozen(r.id,manifest.manifestId);
+  return handoff?canonicalDigest({manifest,handoff}):canonicalDigest(manifest);
+ };
  const authorizeApproval=(binding:ApprovalBinding,requireLive=true)=>{
   options.assertAdmitted();const r=run(binding.runId),fixed=app.connections.snapshot(r.resolvedConnectionRef),context=app.context.get(r.contextManifestRef);
-  if((requireLive&&(!r.slotHeld||r.stopKind))||r.botId!==binding.botId||r.taskId!==binding.taskId||r.taskRevision!==binding.taskRevision||r.sessionId!==binding.sessionId||r.turnId!==binding.turnId||r.generation!==binding.nodeGeneration||binding.subjectId!=='local-user'||binding.projectId!==fixed.projectId||binding.connectionId!==fixed.connectionId||binding.connectionRevision!==fixed.connectionRevision||binding.grantId!==fixed.grantId||binding.grantRevision!==fixed.grantRevision||binding.nodeId!==fixed.nodeId||binding.contextDigest!==canonicalDigest(context)||binding.candidateVersion!==options.profile(r).candidateVersion)throw Error('APPROVAL_BINDING_MISMATCH');
+  if((requireLive&&(!r.slotHeld||r.stopKind))||r.botId!==binding.botId||r.taskId!==binding.taskId||r.taskRevision!==binding.taskRevision||r.sessionId!==binding.sessionId||r.turnId!==binding.turnId||r.generation!==binding.nodeGeneration||binding.subjectId!=='local-user'||binding.projectId!==fixed.projectId||binding.connectionId!==fixed.connectionId||binding.connectionRevision!==fixed.connectionRevision||binding.grantId!==fixed.grantId||binding.grantRevision!==fixed.grantRevision||binding.nodeId!==fixed.nodeId||binding.contextDigest!==contextDigest(r,context)||binding.candidateVersion!==options.profile(r).candidateVersion)throw Error('APPROVAL_BINDING_MISMATCH');
   if(requireLive){app.grants.assertAuthorized(fixed.grantId,fixed,fixed.grantRevision);app.leases.get(fixed.executionLeaseRef,'execution');}
  };
  const startBundle=(command:ExecutionCommand):DriverStartTurn=>{
   const r=run(command.runId),profile=options.profile(r),fixed=app.connections.snapshot(command.resolvedConnectionRef),context=app.context.get(command.contextManifestRef);
   const task=app.core.snapshot().tasks.find(t=>t.id===r.taskId);if(!task)throw Error('TASK_NOT_FOUND');
-  return {binding:route(r.id).binding,approvalBinding:{subjectId:'local-user',projectId:fixed.projectId,botId:r.botId,taskId:r.taskId,taskRevision:r.taskRevision,candidateVersion:profile.candidateVersion,contextDigest:canonicalDigest(context),runId:r.id,sessionId:r.sessionId,turnId:r.turnId,connectionId:fixed.connectionId,connectionRevision:fixed.connectionRevision,grantId:fixed.grantId,grantRevision:fixed.grantRevision,nodeId:fixed.nodeId,nodeGeneration:r.generation},input:[{type:'text',text:task.text},...context.assets.map(asset=>({type:'text' as const,text:`Context asset ${asset.assetId} v${asset.version} (${asset.digest}):\n${app.context.read(context.manifestId,asset.assetId)}`}))],cwd:profile.cwd,contextManifestRef:command.contextManifestRef,resolvedConnectionRef:command.resolvedConnectionRef,selectedRuntime:{model:fixed.model,modelProvider:profile.modelProvider}};
+  const card=app.handoffs.frozen(r.id,context.manifestId);
+  // Also supports re-delivery of a pre-upgrade Run which has no frozen card.
+  const taskInput=card?'Task handoff (facts and user-supplied work, subject to current permissions)\n'+JSON.stringify({
+   goal:card.goal,requirements:card.requirements,acceptance:card.acceptance,
+   nextWork:card.nextWork===card.goal?undefined:card.nextWork,sourceTaskId:card.sourceTaskId,
+   candidate:card.candidate,evidence:card.evidence,materials:card.materials,
+  }):task.text;
+  return {binding:route(r.id).binding,approvalBinding:{subjectId:'local-user',projectId:fixed.projectId,botId:r.botId,taskId:r.taskId,taskRevision:r.taskRevision,candidateVersion:profile.candidateVersion,contextDigest:contextDigest(r,context),runId:r.id,sessionId:r.sessionId,turnId:r.turnId,connectionId:fixed.connectionId,connectionRevision:fixed.connectionRevision,grantId:fixed.grantId,grantRevision:fixed.grantRevision,nodeId:fixed.nodeId,nodeGeneration:r.generation},input:[{type:'text',text:taskInput},...context.assets.map(asset=>({type:'text' as const,text:`Context asset ${asset.assetId} v${asset.version} (${asset.digest}):\n${app.context.read(context.manifestId,asset.assetId)}`}))],cwd:profile.cwd,contextManifestRef:command.contextManifestRef,resolvedConnectionRef:command.resolvedConnectionRef,selectedRuntime:{model:fixed.model,modelProvider:profile.modelProvider}};
  };
  const drainSpool=async(channel:NodeRunnerChannel)=>{
   const entries=await channel.replaySpool();if(!entries.length)return;
@@ -97,11 +108,32 @@ export function createInstalledP1Capabilities(app:P1Application,options:P1Instal
    installed.assertSandbox(b);
    const channel=new NodeRunnerChannel(installed.stream,installed.key,{nodeId:b.nodeId,sandboxId:b.sandboxId,generation:b.generation,transportInstanceId:b.transportInstanceId},{port:createCoreApprovalPort(app.approvals,{runtimeVersion:'0.159.2'}),authorizeBinding:(execution,approval)=>{if(canonicalDigest(execution)!==canonicalDigest(b))throw Error('APPROVAL_BINDING_MISMATCH');authorizeApproval(approval,false);}});
    const profile=options.profile(r);const auth=new CodexAuthAdapter({runtimeEvidence:'verified_sandbox_runtime',binding:b,botId:r.botId,runtime:profile.runtime,driver:channel.remoteDriver(),botDirectory:profile.botDirectory,home:`${profile.botDirectory}/home`,configuration:'clean',assertSandbox:installed.assertSandbox,assertRuntimeEnvironment:installed.assertRuntimeEnvironment});const route={channel,binding:b,auth,installed,botId:r.botId,nativeStarted:false};routes.set(r.id,route);
+   const handoff=app.handoffForSeed(r,b);
+   if(handoff){
+    const verification=options.verification;
+    if(!verification)throw Error('ISOLATED_VERIFIER_REQUIRED');
+    verification.assertHandoffAccess?.();
+    app.handoffs.assertRepairContract(handoff,{...verification.contract(r),executionKind:'live'});
+    if(handoff.source!=='isolated-verifier')throw Error('HANDOFF_EVIDENCE_REQUIRED');
+    verification.store.resolve(handoff.immutableSnapshotRef,handoff.candidateDigest);
+    let captured=await channel.captureCandidate(b);
+    const validateBinding=()=>{if(canonicalDigest(captured.binding)!==canonicalDigest(b))throw Error('CANDIDATE_BINDING_MISMATCH');};
+    validateBinding();
+    if(captured.candidateDigest!==handoff.candidateDigest&&captured.files.length===0){
+     options.assertAdmitted();verification.assertHandoffAccess?.();app.handoffForSeed(r,b);
+     await channel.seedCandidate(b,verification.store.exportTransfer(handoff.immutableSnapshotRef,handoff.candidateDigest));
+     captured=await channel.captureCandidate(b);validateBinding();
+    }
+    if(captured.candidateDigest!==handoff.candidateDigest)throw Error('HANDOFF_CANDIDATE_MISMATCH');
+    options.assertAdmitted();app.handoffForSeed(r,b);
+    app.core.database.prepare('INSERT INTO p1_run_input VALUES(?,?,?)').run(r.id,handoff.candidateDigest,handoff.immutableSnapshotRef);
+   }
    const prior=options.verification?.continuation?.(r);
    if(prior){const captured=await channel.captureCandidate(b);if(canonicalDigest(captured.binding)!==canonicalDigest(b)||captured.candidateDigest!==prior.candidateDigest)throw Error('CONTINUATION_MISMATCH');const input=options.verification!.store.captureTransferred(captured);app.core.database.prepare('INSERT INTO p1_run_input VALUES(?,?,?)').run(r.id,input.digest,input.ref);}
    const driver=channel.remoteDriver();route.nativeStarted=true;await driver.initialize({binding:b,runtimeVersion:'0.159.2'});await installed.attestRuntime?.(channel);return b;
   },
   request(r,b,connectionId):ResolveRequest{const profile=options.profile(r);return {executionMode:'live',executionBinding:b,userId:'local-user',projectId:profile.projectId,botId:r.botId,nodeId:b.nodeId,generation:r.generation,action:'model.request',defaultConnectionId:connectionId,explicitConnectionId:connectionId,runId:r.id,taskId:r.taskId,runtimeSessionRef:r.sessionId,runtime:profile.runtime,model:profile.model,budget:profile.budget,expiresAt:r.leaseExpiresAt,nodeLocation:'local',processingSources:[{stage:'model',location:'remote'}],requireAccount:profile.requireAccount,requireKnownBilling:profile.requireKnownBilling,runtimePolicy:{nativeLoginAllowed:true,authMethods:['runtime_managed_login']}};},
+  candidateVersion:r=>options.profile(r).candidateVersion,
   context:r=>options.profile(r).context,
   preflight:async(command,request)=>{const r=route(command.runId);await r.installed.attestRuntime?.(r.channel);await r.auth.preflight(command,app.connections.snapshot(command.resolvedConnectionRef),request,app.resolver);},
   driver:runId=>{const r=routes.get(runId);return r?{binding:r.binding,driver:r.channel.remoteDriver()}:undefined;},

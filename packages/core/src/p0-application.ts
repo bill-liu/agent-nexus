@@ -52,7 +52,7 @@ export class P0Application {
      nodeId:'p0-fake-node',generation:bot.generation,action:'model.request',approvedBy:subject,expiresAt:Date.now()+24*60*60*1000,maxBudget:0});
     this.restoreFakeInspection(botId,bot.generation);result=bot;break;
    }
-   case 'work.submit':result=this.core.submit({commandId:command.commandId,botId,taskId:command.taskId,text:command.text,expectedVersion:command.expectedVersion,subject});break;
+   case 'work.submit':if(command.context)throw Error('P1_CONTEXT_REQUIRED');result=this.core.submit({commandId:command.commandId,botId,taskId:command.taskId,text:command.text,expectedVersion:command.expectedVersion,subject});break;
    case 'bot.pause':result=this.core.setPaused({commandId:command.commandId,botId,paused:command.paused,expectedVersion:command.expectedVersion,subject});break;
    case 'bot.accept':result=this.core.setAcceptingTasks({commandId:command.commandId,botId,accepting:command.accepting,expectedVersion:command.expectedVersion,subject});break;
    case 'run.cancel':{
