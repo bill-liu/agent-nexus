@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalDigest } from '../../packages/core/src/approvals.js';
@@ -63,7 +63,7 @@ async function provisionTestBot(app: P1Application, bot: string) {
 it.each(['all-bound', 'task-selected'] as const)(
   'cold handoff with %s context passes the original oracle',
   async (mode) => {
-    const dir = mkdtempSync(join(tmpdir(), 'an-cold-handoff-'));
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'an-cold-handoff-'));
     const dbPath = join(dir, 'p1.sqlite');
     const source = setup(join(dir, 'source'), 'wrong', 'A');
     const trustedStore = join(dir, 'source/trusted');
